@@ -1,0 +1,56 @@
+[
+  {
+    "repo": "xai-org/xai-sdk-python",
+    "commit": "884ba42c74408c37eddcc8092e0299dbd8dd38ac",
+    "license": "Apache-2.0",
+    "source": "https://github.com/xai-org/xai-sdk-python/tree/884ba42c74408c37eddcc8092e0299dbd8dd38ac"
+  },
+  {
+    "repo": "sendaifun/solana-agent-kit",
+    "commit": "1254fe550872ee48d42f168fc8ca854c87ab6eff",
+    "license": "Apache-2.0",
+    "source": "https://github.com/sendaifun/solana-agent-kit/tree/1254fe550872ee48d42f168fc8ca854c87ab6eff"
+  },
+  {
+    "repo": "rckprtr/pumpdotfun-sdk",
+    "commit": "3507b88e7c6371ec42cc111226b6e07bc599b867",
+    "license": "MIT",
+    "source": "https://github.com/rckprtr/pumpdotfun-sdk/tree/3507b88e7c6371ec42cc111226b6e07bc599b867"
+  },
+  {
+    "repo": "kukapay/rug-check-mcp",
+    "commit": "9707e02a4d09f440f23cebc1c888ae36a7a338ff",
+    "license": "MIT",
+    "source": "https://github.com/kukapay/rug-check-mcp/tree/9707e02a4d09f440f23cebc1c888ae36a7a338ff"
+  },
+  {
+    "repo": "warp-id/solana-trading-bot",
+    "commit": "4c9304ace338544b1295d6dd11772f5661f9d250",
+    "license": "MS-PL",
+    "source": "https://github.com/warp-id/solana-trading-bot/tree/4c9304ace338544b1295d6dd11772f5661f9d250"
+  },
+  {
+    "repo": "helius-labs/helius-sdk",
+    "commit": "8af67a1705de36dee7ba2d8e9b5ae6dcb66dfac3",
+    "license": "MIT",
+    "source": "https://github.com/helius-labs/helius-sdk/tree/8af67a1705de36dee7ba2d8e9b5ae6dcb66dfac3"
+  },
+  {
+    "repo": "jito-labs/searcher-examples",
+    "commit": "efa92a9f90f3954532057324b6f81c6120466fb8",
+    "license": "Apache-2.0",
+    "source": "https://github.com/jito-labs/searcher-examples/tree/efa92a9f90f3954532057324b6f81c6120466fb8"
+  },
+  {
+    "repo": "freqtrade/freqtrade",
+    "commit": "edb4f27f98e692ed6a36cccc44238768f0968498",
+    "license": "GPL-3.0",
+    "source": "https://github.com/freqtrade/freqtrade/tree/edb4f27f98e692ed6a36cccc44238768f0968498"
+  },
+  {
+    "repo": "elizaOS/eliza",
+    "commit": "e54243f3b9848cce78b260f5ae3c25ace4fc85b2",
+    "license": "MIT",
+    "source": "https://github.com/elizaOS/eliza/tree/e54243f3b9848cce78b260f5ae3c25ace4fc85b2"
+  }
+]

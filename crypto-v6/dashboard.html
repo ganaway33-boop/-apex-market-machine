@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width, initial-scale=1"
+  />
+  <title>APEX · Solana Elite</title>
+  <style>
+    body {
+      background: #090f18;
+      color: #e5edf8;
+      font: 15px system-ui;
+      margin: auto;
+      max-width: 1240px;
+      padding: 3vw;
+    }
+    header,
+    section {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 14px;
+    }
+    header {
+      justify-content: space-between;
+    }
+    h1 {
+      letter-spacing: 0.12em;
+      font-size: 23px;
+    }
+    small,
+    p,
+    h2 {
+      color: #94aac3;
+    }
+    h2 {
+      font-size: 14px;
+      text-transform: uppercase;
+      letter-spacing: 0.09em;
+    }
+    b,
+    em {
+      color: #64e7c8;
+      font-style: normal;
+    }
+    button {
+      border: 1px solid #ff8877;
+      color: #ff9987;
+      background: none;
+      padding: 12px;
+      border-radius: 10px;
+    }
+    article {
+      background: #101c2b;
+      padding: 18px;
+      border: 1px solid #24364b;
+      border-radius: 16px;
+      flex: 1;
+      min-width: 125px;
+      overflow: auto;
+    }
+    section {
+      align-items: stretch;
+      margin: 18px 0;
+    }
+    strong {
+      display: block;
+      font: 24px monospace;
+      margin-top: 7px;
+    }
+    main article {
+      min-width: min(410px, 80vw);
+    }
+    table {
+      width: 100%;
+      font: 13px monospace;
+      border-collapse: collapse;
+    }
+    td {
+      border-top: 1px solid #233346;
+      padding: 10px 3px;
+    }
+    td:last-child {
+      text-align: right;
+    }
+    progress {
+      width: 100%;
+      accent-color: #64e7c8;
+    }
+    @keyframes pulse {
+      50% {
+        opacity: 0.42;
+      }
+    }
+    em {
+      animation: pulse 2s infinite;
+    }
+    i {
+      color: #ff967a;
+    }
+  </style>
+  <header>
+    <h1>APEX <b>/</b> SOLANA ELITE</h1>
+    <em id="statusLine">Connecting</em><button id="halt">Emergency stop</button>
+  </header>
+  <p id="clock"></p>
+  <progress id="bar" max="1"></progress>
+  <section id="metrics"></section>
+  <main id="panels"></main>
+  <script>
+    const $ = (id) => document.getElementById(id),
+      money = (x) => "$" + x.toFixed(2),
+      pct = (x) => (x * 100).toFixed(2) + "%",
+      time = (x) => new Date(x).toLocaleTimeString(),
+      id = (m) => m.slice(0, 5) + "…" + m.slice(-5);
+    function el(tag, text) {
+      const n = document.createElement(tag);
+      n.textContent = text;
+      return n;
+    }
+    function panel(title, rows) {
+      const a = el("article", ""),
+        t = el("table", "");
+      a.append(el("h2", title), t);
+      for (const row of rows.length ? rows : [["No observations yet"]]) {
+        const tr = t.insertRow();
+        for (const v of row) {
+          const c = tr.insertCell();
+          c.textContent = v;
+          if (
+            typeof v === "string" &&
+            v.length >= 32 &&
+            /^[a-zA-Z0-9]+$/.test(v)
+          ) {
+            c.title = v;
+            c.textContent = id(v);
+          }
+        }
+      }
+      return a;
+    }
+    function pair(...nodes) {
+      const s = el("section", "");
+      s.append(...nodes);
+      return s;
+    }
+    async function refresh() {
+      try {
+        const s = await (
+            await fetch("/state", { signal: AbortSignal.timeout(3500) })
+          ).json(),
+          age = (t) => Math.floor((s.now - t) / 1000) + "s";
+        $("statusLine").textContent =
+          "PAPER ONLY · " +
+          (s.halt
+            ? "HALTED"
+            : s.now >= s.end
+              ? "ENDED"
+              : s.now - s.last > 30000
+                ? "WAITING FOR DATA"
+                : "MONITORING");
+        $("clock").textContent =
+          "Ends " +
+          new Date(s.end).toLocaleString() +
+          " · Liquid sample " +
+          (s.last ? age(s.last) + " ago" : "pending") +
+          " · Largest recorded sample gap " +
+          (s.maxGap / 1000).toFixed(1) +
+          "s · Explicit fees " +
+          money(s.fees) +
+          " · AI spend $0";
+        $("bar").value = (s.now - s.start) / (s.end - s.start);
+        $("metrics").replaceChildren(
+          ...Object.entries({
+            Equity: money(s.equity),
+            "Net incl. marks": money(s.pnl),
+            Realized: money(s.net),
+            Exposure: pct(s.gross / s.equity),
+            Closed: s.closed,
+            "Win rate": s.closed ? pct(s.winRate) : "—",
+            "Max drawdown": pct(s.maxDD),
+          }).map(([k, v]) => {
+            const a = el("article", k);
+            a.append(el("strong", v));
+            return a;
+          }),
+        );
+        const count = (a) => a.reduce((n, x) => n + x.n, 0);
+        $("panels").replaceChildren(
+          pair(
+            panel(
+              "Momentum · liquidity / 30s / 90s",
+              s.watch.map((x) => [
+                x.m,
+                money(x.liq),
+                x.signal ? pct(x.signal.short) : "…",
+                x.signal ? pct(x.signal.long) : "…",
+                x.signal?.buy ? "Signal" : "Watch",
+              ]),
+            ),
+            panel(
+              "Sources · last response",
+              Object.entries(s.health).map(([k, v]) => [
+                k,
+                v.status,
+                age(v.ts),
+              ]),
+            ),
+          ),
+          pair(
+            panel(
+              "Open · cost / exit mark / age",
+              Object.entries(s.positions).map(([m, p]) => [
+                m,
+                money(p.cost),
+                money(p.mark),
+                age(p.updated),
+              ]),
+            ),
+            panel(
+              "Paper executions",
+              s.trades.map((x) => [
+                time(x.ts),
+                x.mint,
+                x.kind,
+                x.body.reason || "momentum",
+                money(x.body.net ?? x.body.amount),
+              ]),
+            ),
+          ),
+          pair(
+            panel(
+              "Discovered · " + count(s.discoveries),
+              s.latest.map((x) => [time(x.ts), x.mint, x.source]),
+            ),
+            panel(
+              "Rejected at least once · " + count(s.rejections),
+              s.rejections.map((x) => [x.reason, x.n]),
+            ),
+          ),
+          pair(
+            panel(
+              "Largest sampled holder · change in pp",
+              s.whales.map((x) => {
+                const w = x.body.whales
+                  .slice()
+                  .sort((a, b) => b.pct - a.pct)[0];
+                return [
+                  time(x.ts),
+                  x.mint,
+                  w.wallet,
+                  w.pct.toFixed(2) + "%",
+                  w.delta?.toFixed(3) ?? "—",
+                ];
+              }),
+            ),
+            panel(
+              "Recent failed checks",
+              s.errors.map((x) => [time(x.ts), x.mint, x.body.reason]),
+            ),
+          ),
+        );
+      } catch {
+        $("statusLine").textContent = "OFFLINE · VALUES STALE";
+      }
+    }
+    $("halt").onclick = async () => {
+      if (confirm("Halt permanently and freeze open paper positions?")) {
+        await fetch("/stop", { method: "POST", headers: { "X-Apex": "halt" } });
+        refresh();
+      }
+    };
+    refresh();
+    setInterval(refresh, 4000);
+  </script>
+</html>
