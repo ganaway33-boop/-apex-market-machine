@@ -1,2 +1,5 @@
 node_modules/
 page.log
+
+crypto-v6/.env*
+crypto-v6/data/
