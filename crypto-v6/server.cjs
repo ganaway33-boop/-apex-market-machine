@@ -2,8 +2,8 @@
 const fs = require("node:fs"),
   http = require("node:http"),
   path = require("node:path");
-const { ledger, momentum, fresh } = require("./engine.cjs");
-const { trendAgent, vetoes: unsafe, executionAgent } = require("./agents.cjs");
+const { ledger, fresh } = require("./engine.cjs");
+const { vetoes: unsafe, executionAgent } = require("./agents.cjs");
 const f = require("./feeds.cjs");
 const dir = process.env.APEX_DATA || path.join(__dirname, "data");
 const port = Number(process.env.PORT || 8786),
@@ -22,18 +22,86 @@ const recent = (kind, n) =>
     kind,
     n,
   ).map((x) => ({ ...x, body: JSON.parse(x.body) }));
-let universe = [],
-  history = new Map(),
-  watch = [],
+const {
+  PASS,
+  MAX,
+  LANES,
+  telemetry,
+  selectMints,
+  lookup,
+  addSample,
+  candidates,
+  stopPauses,
+  quoteBudget,
+} = require("./scanner.cjs");
+const metrics = telemetry(book);
+const history = new Map(),
+  checked = new Map(),
+  seen = new Map(),
+  lists = new Map(),
+  running = new Set();
+let watch = [],
   round = 0,
   awake,
   unplug,
   interval,
-  checking = false;
+  checking = false,
+  missed = 0;
+const managing = new Set();
+const past = all(
+  "SELECT ts,kind,body FROM events WHERE ts>? AND kind IN ('route','mark','buy','failed')",
+  Date.now() - 60000,
+);
+const previous = past.some((x) => x.kind === "route")
+  ? past.filter((x) => x.kind === "route").map((x) => x.ts)
+  : past.flatMap((x) => (x.kind === "buy" ? [x.ts, x.ts] : [x.ts]));
+const budget = quoteBudget(previous);
+function track(m) {
+  book.event(Date.now(), "route", m, {});
+}
 const discover = (m, source) =>
   db
     .prepare("INSERT OR IGNORE INTO discoveries VALUES(?,?,?)")
     .run(m, Date.now(), source);
+function transactional(fn) {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    fn();
+    db.exec("COMMIT");
+  } catch (e) {
+    db.exec("ROLLBACK");
+    throw e;
+  }
+}
+function background(name, load) {
+  if (running.has(name)) return;
+  running.add(name);
+  load()
+    .catch((e) => failure("", e))
+    .finally(() => running.delete(name));
+}
+function refreshListings(retry = false) {
+  const names = [
+    "Profiles",
+    "Updates",
+    "Boosts",
+    "Communities",
+    "Raydium",
+  ];
+  // Stagger trending pages to avoid competing for a shared public quota.
+  if (round % 6 === 0) names.push("Trending " + (1 + ((round / 6) % 4)));
+  for (const name of names) {
+    if (retry && !name.startsWith("Trending ") && f.health[name]?.status === "OK") continue;
+    background(name, async () => {
+      const ms = await f.listings(name);
+      if (stopped()) return;
+      lists.set(name, ms);
+      transactional(() => {
+        for (const m of ms) discover(m, name);
+      });
+    });
+  }
+}
 function stopped() {
   if (fs.existsSync(stop) && !book.get().halt) book.halt();
   const s = book.get();
@@ -58,6 +126,14 @@ function state() {
     pnl: total.equity - 1000,
     winRate: s.closed ? s.wins / s.closed : null,
     health: f.health,
+    speed: {
+      ...metrics.stats(Date.now()),
+      pass: PASS,
+      max: MAX,
+      lanes: LANES,
+      missed,
+      quotes: budget.used(),
+    },
     watch,
     discoveries: all(
       "SELECT source,count(*) n FROM discoveries GROUP BY source",
@@ -90,10 +166,10 @@ async function inspect(m) {
   book.event(Date.now(), "whale", m, r);
   return r;
 }
-async function manage([m, p]) {
+async function manage([m, p], audit) {
   try {
     let unsafeExit = false;
-    if (round % 4 === 0) {
+    if (audit) {
       try {
         unsafeExit = unsafe(await inspect(m)).length > 0;
       } catch (e) {
@@ -101,99 +177,173 @@ async function manage([m, p]) {
         unsafeExit = true;
       }
     }
+    if (stopped()) return;
+    budget.exit();
+    track(m);
     const q = await f.sell(m, p.units);
     if (!stopped()) book.update(m, { ...q, unsafe: unsafeExit });
   } catch (e) {
     failure(m, e);
   }
 }
-async function scan() {
-  const now = Date.now();
-  if (round % 6 === 0 || !universe.length) {
-    try {
-      universe = (await f.profiles()).slice(0, 20);
-      for (const m of universe) discover(m, "DEX");
-    } catch (e) {
-      failure("", e);
-    }
-  }
-  if (round % 30 === 0) await f.tips().catch((e) => failure("", e));
-  const queued = all(
-    "SELECT mint FROM discoveries WHERE source LIKE 'Pump%' AND ts>? AND mint NOT IN (SELECT mint FROM rejected) ORDER BY rowid LIMIT 6",
-    now - 600000,
-  ).map((x) => x.mint);
-  const launches = all(
-    "SELECT mint FROM discoveries WHERE source LIKE 'Pump%' ORDER BY rowid DESC LIMIT 200",
-  ).map((x) => x.mint);
-  const ms = [
-    ...new Set([
-      ...Object.keys(book.get().positions),
-      ...universe,
-      ...queued,
-      ...launches.slice(0, 2),
-      ...launches.slice((round % 18) * 10),
-    ]),
-  ].slice(0, 30);
-  if (!ms.length || stopped()) return;
-  const prices = await f.prices(ms);
-  if (stopped()) return;
-  watch = [];
-  for (const m of ms) {
-    const x = prices.get(m);
-    if (!x || x.liq < 25000) {
-      book.reject(m, x ? "Thin pool" : "No priced pool", Date.now());
-      continue;
-    }
-    const h = history.get(m) || [];
-    if (h.at(-1)?.pool !== x.pool) h.length = 0;
-    h.push(x);
-    history.set(m, h.slice(-25));
-    const signal = trendAgent(h, Date.now());
-    watch.push({ m, ...x, signal });
-    book.event(x.ts, "sample", m, x);
-  }
-  for (const [m, h] of history)
-    if (now - h.at(-1).ts > 180000) history.delete(m);
-  if (watch.some((x) => fresh(x.ts, Date.now()))) book.heartbeat();
-  const candidates = watch
-    .filter((x) => !book.get().positions[x.m] && x.signal?.buy)
-    .sort((a, b) => b.signal.short - a.signal.short);
-  const x =
-    candidates[round % (candidates.length || 1)] || watch[round % watch.length];
-  if (!x || (!candidates.length && round % 2)) return;
+async function consider(x, signal) {
+  const m = x.m;
+  let permit;
   try {
-    const r = await inspect(x.m);
+    checked.set(m, Date.now());
+    if (signal) book.event(Date.now(), "candidate", m, { signal: x.signal });
+    const r = await inspect(m);
     if (stopped()) return;
     const blocked = unsafe(r);
-    if (blocked.length) return book.reject(x.m, blocked.join(", "), Date.now());
-    if (!x.signal?.buy || !fresh(x.ts, Date.now()) || book.get().positions[x.m])
+    if (blocked.length) return book.reject(m, blocked.join(", "), Date.now());
+    const s = book.get();
+    if (
+      !signal ||
+      !fresh(x.ts, Date.now()) ||
+      s.positions[m] ||
+      s.end - Date.now() <= 300000
+    )
       return;
-    const order = await f.entry(x.m, x, x.signal, r);
-    if (!stopped()) {
-      if (!executionAgent(order, Date.now()))
-        return book.reject(x.m, "Exit cost or stale quote", Date.now());
-      book.open(order);
-    }
+    if (Object.values(s.positions).some((p) => !fresh(p.updated, Date.now())))
+      return book.reject(m, "Stale position mark", Date.now());
+    permit = budget.reserve(Object.keys(s.positions).length);
+    if (!permit)
+      return book.reject(m, "Quote capacity reserved for exits", Date.now());
+    const order = await f.entry(m, x, x.signal, r, {
+      take() {
+        if (stopped()) throw Error("Stopped");
+        permit.take();
+        track(m);
+      },
+    });
+    if (stopped()) return;
+    if (!executionAgent(order, Date.now()))
+      return book.reject(m, "Exit cost or stale quote", Date.now());
+    // The synchronous ledger re-reads exposure and all gates inside the
+    // transaction, including when two valid quote pairs arrive together.
+    if (stopPauses(db, Date.now()).has(m))
+      return book.reject(m, "Five-minute stop cooldown", Date.now());
+    book.open(order);
   } catch (e) {
-    failure(x.m, e);
-    book.reject(x.m, "Verification or route unavailable", Date.now());
+    failure(m, e);
+    if (!stopped())
+      book.reject(m, "Verification or route unavailable", Date.now());
+  } finally {
+    permit?.release();
   }
 }
-async function tick() {
-  if (stopped()) return finish();
-  if (checking) return;
-  checking = true;
-  try {
-    await Promise.allSettled([
-      scan().catch((e) => failure("", e)),
-      ...Object.entries(book.get().positions).map(manage),
-    ]);
-  } catch (e) {
-    failure("", e);
-  } finally {
-    round++;
-    checking = false;
+async function scan() {
+  const now = Date.now(),
+    held = Object.keys(book.get().positions),
+    pass = round;
+  const pump = all(
+    "SELECT mint FROM discoveries WHERE source LIKE 'Pump%' AND ts>? ORDER BY rowid DESC LIMIT 600",
+    now - 3600000,
+  ).map((x) => x.mint);
+  const hot = [...history]
+    .filter(([, h]) => fresh(h.at(-1).ts, now))
+    .sort((a, b) => (b[1].at(-1).volume || 0) - (a[1].at(-1).volume || 0))
+    .map(([m]) => m);
+  const sources = [...lists.values()].flat();
+  const ms = selectMints(held, hot, sources, pump, seen);
+  if (!ms.length || stopped()) return;
+  const prices = await lookup(ms, f.prices, failure);
+  if (stopped()) return;
+  const at = Date.now(),
+    next = [];
+  transactional(() => {
+    for (const [m, x] of prices) {
+      seen.set(m, at);
+      if (!x || x.liq < 25000 || !fresh(x.ts, at)) {
+        history.delete(m);
+        book.reject(
+          m,
+          !x ? "No priced pool" : x.liq < 25000 ? "Thin pool" : "Stale pool",
+          at,
+        );
+        continue;
+      }
+      next.push(addSample(history, m, x, at));
+      book.event(x.ts, "sample", m, x);
+    }
+  });
+  for (const [m, ts] of seen)
+    if (at - ts > 600000) {
+      history.delete(m);
+      seen.delete(m);
+      checked.delete(m);
+    }
+  watch = next.sort(
+    (a, b) =>
+      Number(!!b.signal?.buy) - Number(!!a.signal?.buy) ||
+      (b.volume || 0) - (a.volume || 0),
+  );
+  if (watch.length) book.heartbeat(at);
+  const positions = {
+    ...Object.fromEntries(held.map((m) => [m, true])),
+    ...book.get().positions,
+  };
+  const paused = stopPauses(db, at);
+  for (const x of watch) {
+    x.pausedUntil = paused.get(x.m);
+    if (x.pausedUntil && x.signal?.buy)
+      book.reject(x.m, "Five-minute stop cooldown", at);
   }
+  const picks = candidates(watch, positions, checked, at);
+  if (picks.length) {
+    await Promise.allSettled(picks.map((x) => consider(x, true)));
+  } else if (pass % 4 === 0) {
+    const standby = watch.find(
+      (x) =>
+        !positions[x.m] &&
+        !x.signal?.buy &&
+        (!checked.has(x.m) || at - checked.get(x.m) > 60000),
+    );
+    if (standby) await consider(standby, false);
+  }
+}
+function restore() {
+  const now = Date.now();
+  for (const e of all(
+    "SELECT ts,kind,mint,body FROM events WHERE ts>? AND kind IN ('sample','reject','candidate') ORDER BY id",
+    now - 150000,
+  )) {
+    if (e.kind === "candidate") {
+      checked.set(e.mint, e.ts);
+      continue;
+    }
+    const x = JSON.parse(e.body);
+    if (e.kind === "sample") {
+      if (x.liq >= 25000) addSample(history, e.mint, x, e.ts);
+      seen.set(e.mint, e.ts);
+    } else if (
+      ["Thin pool", "No priced pool", "Stale pool"].includes(x.reason)
+    ) {
+      history.delete(e.mint);
+    }
+  }
+}
+function tick() {
+  if (stopped()) return finish();
+  const ts = Date.now();
+  metrics.record(ts);
+  if (round % 12 === 0) refreshListings();
+  else if (round % 3 === 0) refreshListings(true);
+  if (round % 60 === 0) background("Jito", f.tips);
+  if (round % 2 === 0) {
+    for (const [m, p] of Object.entries(book.get().positions)) {
+      if (managing.has(m)) continue;
+      managing.add(m);
+      manage([m, p], round % 8 === 0).finally(() => managing.delete(m));
+    }
+  }
+  if (!checking) {
+    checking = true;
+    scan()
+      .catch((e) => failure("", e))
+      .finally(() => (checking = false));
+  } else missed++;
+  round++;
 }
 const html = fs.readFileSync(path.join(__dirname, "dashboard.html"));
 http
@@ -229,12 +379,18 @@ http
     if (stopped()) return;
     if (process.env.APEX_AWAKE === "1" && process.platform === "darwin") {
       awake = require("node:child_process").spawn("/usr/bin/caffeinate", [
-        "-i", "-w", String(process.pid), "-t",
+        "-i",
+        "-w",
+        String(process.pid),
+        "-t",
         String(Math.ceil((book.get().end - Date.now()) / 1000)),
       ]);
-      awake.on("error", () => failure("", Error("Idle sleep guard unavailable")));
+      awake.on("error", () =>
+        failure("", Error("Idle sleep guard unavailable")),
+      );
     }
+    restore();
     unplug = f.pump(discover);
-    interval = setInterval(tick, 10000);
+    interval = setInterval(tick, PASS);
     tick();
   });

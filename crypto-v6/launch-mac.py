@@ -19,7 +19,7 @@ with socket.socket() as sock:
     sock.bind(("127.0.0.1", 8786))
 os.umask(0o077)
 target.mkdir(mode=0o700, parents=True, exist_ok=True)
-for name in ("server.cjs", "agents.cjs", "feeds.cjs", "engine.cjs", "risk.cjs", "dashboard.html"):
+for name in ("server.cjs", "scanner.cjs", "agents.cjs", "feeds.cjs", "engine.cjs", "risk.cjs", "dashboard.html"):
     shutil.copyfile(root / name, target / name)
 job = dict(Label=label, ProgramArguments=[node, "--env-file-if-exists=" + str(root / ".env"), str(target / "server.cjs")],
            EnvironmentVariables={"APEX_AWAKE": "1"}, WorkingDirectory=str(target), RunAtLoad=True, KeepAlive={"SuccessfulExit": False},

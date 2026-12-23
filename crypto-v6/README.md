@@ -4,7 +4,7 @@ Paper simulator for Node 24+. No wallet, signing, order submission or paid AI ca
 
 ## Run
 
-From this directory, run `node risk.test.cjs && node --test simulator.test.cjs`. Run `node --env-file-if-exists=.env server.cjs` and open http://127.0.0.1:8786/. The default ledger is data/paper.sqlite. Use APEX_DATA for a private directory outside static web roots. Never expose this folder or credentials with a generic file server.
+From this directory, run `node risk.test.cjs && node --test simulator.test.cjs scanner.test.cjs`. Run `node --env-file-if-exists=.env server.cjs` and open http://127.0.0.1:8786/. The default ledger is data/paper.sqlite. Use APEX_DATA for a private directory outside static web roots. Never expose this folder or credentials with a generic file server.
 
 On macOS, alternatively run `python3 launch-mac.py` to copy just the runtime to ~/Library/Application Support/APEX-Solana-V6 and start it under launchd for this login. It requests an idle sleep assertion during monitoring. Keep the lid open, the computer powered and connected. Closing the lid, logout or network failure can interrupt observations. Restart with the same directory to retain the original deadline. Use the emergency button or create STOP in the ledger directory to permanently freeze the session including open inventory. The dashboard stays available after halt or expiry. To unload it run `launchctl bootout gui/$(id -u)/local.apex.solana.v6`. No login item is installed.
 
@@ -12,7 +12,15 @@ Public mainnet RPC is the default. For future starts an optional private .env in
 
 ## Simulation and review
 
-PumpPortal streams Pump.fun launches and migrations. Rotating batches of up to 30 public DEX Screener tokens every 10 seconds include recent launches and Solana profiles. Discovery does not imply every token gets a quote. Sample timestamps measure local receipt or request time, not exchange tick time. The dashboard gap measures batches with liquid observations, not individual mint continuity. API throttling, stale provider caches and missing pools can limit coverage.
+PumpPortal streams Pump.fun launches and migrations. The scanner also collects Solana addresses from DEX Screener profiles, profile updates, community takeovers, boosts, four pages of GeckoTerminal trending pools and high-volume Raydium pairs. These feeds only identify mints. Rankings and paid promotion never count as trade evidence.
+
+Every five seconds, up to 240 mints are requested from DEX Screener in batches of 30 with three concurrent requests. Held positions, up to 150 recently liquid mints sorted by volume and fresh Pump events get priority. The other slots rotate by oldest lookup. Each pass waits for earlier entry checks to finish. Failed batches cannot provide evidence. Incomplete or rate-limited listings are retried separately. Price, account, risk and quote evidence must still meet the 30-second freshness policy.
+
+Up to three distinct momentum candidates can enter security review in parallel per pass. Only the synchronous ledger can commit a fill after rechecking current account limits. Exits use an independent ten-second schedule. The simulator budgets 30 Jupiter quote requests per rolling minute, reserves capacity for exits and requires two quotes before opening a position. A stop-loss exit blocks re-entry into that mint for five minutes, including across restarts. Other mints stay eligible. There is no fill quota.
+
+The dashboard compares the minute before the first expansion with the latest rolling minute. The first minute after deployment is shown as a partial interval. Unique mints include completed price lookups without a priced pool. Liquid mints have at least one sample at or above $25,000. Entry rates use all elapsed minutes on each side of deployment. Net change is measured against equity at deployment and includes changes in carried positions. Fees are already included in P&L. The chart starts at expansion and retains up to 15 minutes on screen. A restart keeps the original deadline and comparison baseline.
+
+Discovery does not imply every token gets a quote. Sample timestamps measure local receipt or request time, not exchange tick time. The dashboard gap measures batches with liquid observations, not individual mint continuity. API throttling, stale provider caches and missing pools can limit coverage.
 
 Trend, pool, holder, security and execution agents are deterministic independent checks. A rising 30s and 90s trend with volume and buy pressure needs three persistent pool samples above $25k, RugCheck and confirmed mint and holder evidence. Wallet deltas cover sampled top accounts, including possible pool vaults. They do not identify beneficial owners. Unverified evidence vetoes entry.
 

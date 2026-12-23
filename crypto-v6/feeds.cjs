@@ -6,7 +6,11 @@ const rpc = key
   ? "https://mainnet.helius-rpc.com/?api-key=" + encodeURIComponent(key)
   : "https://api.mainnet-beta.solana.com";
 const health = {};
-async function read(name, url, body) {
+const pauseUntil = new Map();
+async function read(name, url, body, maxAge = 30000) {
+  const host = new URL(url).hostname;
+  if ((pauseUntil.get(host) || 0) > Date.now())
+    throw Error(name + " cooling down");
   const ts = Date.now();
   try {
     const r = await fetch(url, {
@@ -20,12 +24,18 @@ async function read(name, url, body) {
           }
         : {}),
     });
+    if (r.status === 429) {
+      const v = r.headers.get("retry-after");
+      const wait =
+        Number(v) > 0 ? 1000 * Number(v) : Date.parse(v) - Date.now();
+      pauseUntil.set(host, Date.now() + Math.max(10000, wait || 30000));
+    }
     if (!r.ok) throw Error("HTTP " + r.status);
     const date = Date.parse(r.headers.get("date"));
     if (
       !Number.isFinite(date) ||
-      Date.now() - date > 30000 ||
-      Number(r.headers.get("age")) > 30
+      Date.now() - date > maxAge ||
+      Number(r.headers.get("age")) * 1000 > maxAge
     )
       throw Error("stale");
     const v = await r.json();
@@ -40,16 +50,43 @@ async function read(name, url, body) {
     throw Error(name + " " + status);
   }
 }
-async function profiles() {
-  return (
-    await read(
-      "Profiles",
-      "https://api.dexscreener.com/token-profiles/latest/v1",
-    )
-  )
-    .filter((x) => x.chainId === "solana" && address(x.tokenAddress))
-    .map((x) => x.tokenAddress);
+// Listings only supply addresses. No rank, promotion or price in this
+// metadata can authorize a fill. Trade evidence always uses the 30s limit.
+const lists = {
+  Profiles: "token-profiles/latest/v1",
+  Updates: "token-profiles/recent-updates/v1",
+  Boosts: "token-boosts/latest/v1",
+  Communities: "community-takeovers/latest/v1",
+};
+async function listings(name) {
+  let tokens = [];
+  if (name === "Raydium") {
+    const a = await read(
+      name,
+      "https://api-v3.raydium.io/pools/info/list?poolType=all&poolSortField=volume24h&sortType=desc&pageSize=100&page=1",
+      null,
+      300000,
+    );
+    tokens = a.data.data.flatMap((p) => [p.mintA?.address, p.mintB?.address]);
+  } else if (/^Trending [1-4]$/.test(name)) {
+    const a = await read(
+      name,
+      "https://api.geckoterminal.com/api/v2/networks/solana/trending_pools?page=" +
+        name.at(-1),
+      null,
+      300000,
+    );
+    tokens = a.data
+      .map((p) => p.relationships?.base_token?.data?.id)
+      .filter((s) => s?.startsWith("solana_"))
+      .map((s) => s.slice(7));
+  } else {
+    const a = await read(name, "https://api.dexscreener.com/" + lists[name]);
+    tokens = a.filter((x) => x.chainId === "solana").map((x) => x.tokenAddress);
+  }
+  return [...new Set(tokens.filter((m) => address(m) && m !== usd))];
 }
+const profiles = () => listings("Profiles");
 async function prices(ms) {
   const ts = Date.now(),
     out = new Map();
@@ -65,6 +102,7 @@ async function prices(ms) {
       !ms.includes(m) ||
       !valid(+p.priceUsd) ||
       !valid(liq) ||
+      !address(p.pairAddress) ||
       liq <= (out.get(m)?.liq || 0)
     )
       continue;
@@ -86,7 +124,9 @@ async function verify(m) {
     "RugCheck",
     "https://api.rugcheck.xyz/v1/tokens/" + m + "/report",
   );
-  const keys = [m, ...report.topHolders.slice(0, 10).map((h) => h.address)];
+  if (!Array.isArray(report.topHolders) || report.topHolders.length < 10)
+    throw Error("RugCheck missing top ten holders");
+  const keys = [m, ...report.topHolders.slice(0, 10).map((h) => h?.address)];
   if (!keys.every(address) || new Set(keys).size !== keys.length)
     throw Error("Invalid accounts");
   const name = key ? "Helius" : "Solana public";
@@ -148,14 +188,16 @@ async function tips() {
     tip = v.landed_tips_50th_percentile;
 }
 const fee = (n) => 0.02 + n * 0.0025 + tip * 200;
-async function sell(m, units) {
+async function sell(m, units, permit) {
+  permit?.take();
   const q = await quote(m, usd, units),
     proceeds = +q.min / 1e6;
   return { ...q, units, proceeds, fee: fee(proceeds) };
 }
-async function entry(m, price, signal, risk) {
+async function entry(m, price, signal, risk, permit) {
+  permit?.take();
   const q = await quote(usd, m, "17000000"),
-    back = await sell(m, q.min);
+    back = await sell(m, q.min, permit);
   const liquidation = back.proceeds - back.fee;
   const sellable =
     Math.abs(q.slot - back.slot) < 50 &&
@@ -222,6 +264,7 @@ function pump(record) {
 }
 module.exports = {
   profiles,
+  listings,
   prices,
   verify,
   entry,

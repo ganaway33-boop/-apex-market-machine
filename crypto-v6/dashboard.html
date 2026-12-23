@@ -98,6 +98,103 @@
     i {
       color: #ff967a;
     }
+    .gain {
+      color: #64e7c8;
+    }
+    .loss {
+      color: #ff967a;
+    }
+    #headline {
+      font-size: 32px;
+      margin: 0;
+    }
+    #subtitle,
+    #caption,
+    #summary {
+      font-size: 13px;
+      margin: 6px 0;
+    }
+    #summary {
+      color: #bed2e8;
+    }
+    #speed td:not(:first-child) {
+      text-align: right;
+    }
+    #speed tr:first-child,
+    #speed small {
+      font: 12px system-ui;
+      color: #94aac3;
+    }
+    #speed td:last-child {
+      color: #64e7c8;
+    }
+    #speed small {
+      display: block;
+      margin-top: 10px;
+    }
+    #trend {
+      flex: 1.5;
+    }
+    #speed,
+    #trend {
+      min-width: min(330px, 75vw);
+    }
+    #chart {
+      width: 100%;
+      display: block;
+    }
+    #metrics {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+      gap: 8px;
+    }
+    #metrics article {
+      font-size: 13px;
+      padding: 12px;
+      min-width: 0;
+    }
+    #metrics strong {
+      font-size: 19px;
+    }
+    h2 {
+      margin: 0 0 10px;
+    }
+    #panels article {
+      max-height: 365px;
+    }
+    #panels article h2 {
+      position: sticky;
+      top: -18px;
+      padding: 12px 0;
+      background: #101c2b;
+    }
+    #bar {
+      height: 6px;
+    }
+    @media (max-width: 650px) {
+      body {
+        font-size: 13px;
+      }
+      td {
+        font-size: 11px;
+      }
+      h1 {
+        width: 100%;
+        font-size: 19px;
+      }
+      #trend,
+      #speed {
+        flex: 1 1 85%;
+      }
+      article {
+        padding: 12px;
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      em {
+        animation: none;
+      }
+    }
   </style>
   <header>
     <h1>APEX <b>/</b> SOLANA ELITE</h1>
@@ -105,6 +202,26 @@
   </header>
   <p id="clock"></p>
   <progress id="bar" max="1"></progress>
+  <section>
+    <article id="trend">
+      <h2>
+        Session P&amp;L · <b>Net after costs</b> /
+        <span style="color: #ffb379">Realized</span>
+      </h2>
+      <strong id="headline">—</strong>
+      <p id="subtitle"></p>
+      <canvas
+        id="chart"
+        width="1200"
+        height="290"
+        role="img"
+        aria-label="Paper net and realized profit in dollars over time"
+      ></canvas>
+      <p id="caption"></p>
+    </article>
+    <article id="speed"></article>
+  </section>
+  <p id="summary"></p>
   <section id="metrics"></section>
   <main id="panels"></main>
   <script>
@@ -144,6 +261,113 @@
       s.append(...nodes);
       return s;
     }
+    const pl = (x) => (x >= 0 ? "+" : "−") + money(Math.abs(x)),
+      tone = (x) => (x < 0 ? "loss" : x > 0 ? "gain" : "");
+    function plot(s) {
+      const { since, baseline: b, current: c, curve, quotes } = s.speed;
+      const elapsed = Math.min(s.now, s.end) - since,
+        mins = elapsed / 60000;
+      const entries = s.closed + Object.keys(s.positions).length - b.entries;
+      const net = s.pnl - b.pnl;
+      const stale = Object.values(s.positions).some(
+        (p) => s.now - p.updated > 30000,
+      );
+      $("headline").textContent = pl(s.pnl);
+      $("headline").className = tone(s.pnl);
+      $("subtitle").textContent =
+        (stale ? "Stale marks · " : "") +
+        pl(net) +
+        " since " +
+        time(since) +
+        " · " +
+        money(s.fees - b.fees) +
+        " in fees since upgrade";
+      $("subtitle").className = stale ? "loss" : "";
+      $("caption").textContent =
+        "Last " +
+        Math.max(0, Math.round((s.now - (curve[0]?.ts ?? s.now)) / 1000)) +
+        "s of observations · net includes estimated exit costs";
+      const pts = [...curve, { ts: s.now, pnl: s.pnl, realized: s.net }];
+      const end = s.now,
+        start = Math.min(end - 60000, pts[0].ts);
+      const ys = pts.flatMap((p) => [p.pnl, p.realized]),
+        lo = Math.min(0, ...ys) - 0.15,
+        hi = Math.max(0, ...ys) + 0.15;
+      const x = (p) => 58 + (530 * (p.ts - start)) / (end - start),
+        y = (a) => 14 + (110 * (hi - a)) / (hi - lo);
+      const canvas = $("chart"),
+        ctx = canvas.getContext("2d");
+      ctx.setTransform(2, 0, 0, 2, 0, 0);
+      ctx.clearRect(0, 0, 600, 145);
+      ctx.font = (canvas.clientWidth < 450 ? "17px" : "12px") + " system-ui";
+      for (const v of [hi, (hi + lo) / 2, lo]) {
+        ctx.fillStyle = "#98aec7";
+        ctx.fillText(v.toFixed(2), 1, y(v) + 4);
+        ctx.fillStyle = "#25394a";
+        ctx.fillRect(58, y(v), 530, 1);
+      }
+      ctx.fillStyle = "#507080";
+      ctx.fillRect(58, y(0), 530, 1);
+      for (const [key, color] of [
+        ["realized", "#ffb379"],
+        ["pnl", "#64e7c8"],
+      ]) {
+        ctx.strokeStyle = ctx.fillStyle = color;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        let last = 0;
+        for (const p of pts) {
+          if (p.ts - last > 30000) ctx.moveTo(x(p), y(p[key]));
+          else ctx.lineTo(x(p), y(p[key]));
+          last = p.ts;
+        }
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(588, y(pts.at(-1)[key]), 3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      const speed = $("speed");
+      speed.replaceChildren(el("h2", "Scanner activity"));
+      const t = el("table", "");
+      const before = b.minutes >= 1;
+      for (const row of [
+        [
+          "Activity",
+          "Prior 60s",
+          mins >= 1 ? "Last 60s" : "First " + Math.floor(elapsed / 1000) + "s",
+        ],
+        ["Unique mints", before ? b.scanned : "—", c.scanned],
+        ["Liquid mints", before ? b.liquid : "—", c.liquid],
+        ["Entries", before ? b.buys : "—", c.buys],
+        ["Exits", before ? b.sells : "—", c.sells],
+        [
+          "Avg entries / min",
+          before ? (b.entries / b.minutes).toFixed(2) : "—",
+          mins >= 1 ? (entries / mins).toFixed(2) : "…",
+        ],
+      ]) {
+        const tr = t.insertRow();
+        row.forEach((v) => (tr.insertCell().textContent = v));
+      }
+      speed.append(
+        t,
+        el(
+          "small",
+          "Prior minute ends at upgrade. Averages cover each period. " +
+            quotes +
+            "/30 quote requests used in the last minute.",
+        ),
+      );
+      $("summary").textContent =
+        entries +
+        " new entries · " +
+        (s.closed - b.closed) +
+        " exits · " +
+        pl(s.net - b.net) +
+        " realized since upgrade · " +
+        c.checks +
+        " momentum checks in the current window";
+    }
     async function refresh() {
       try {
         const s = await (
@@ -166,17 +390,18 @@
           (s.last ? age(s.last) + " ago" : "pending") +
           " · Largest recorded sample gap " +
           (s.maxGap / 1000).toFixed(1) +
-          "s · Explicit fees " +
-          money(s.fees) +
+          "s" +
           " · AI spend $0";
         $("bar").value = (s.now - s.start) / (s.end - s.start);
+        plot(s);
         $("metrics").replaceChildren(
           ...Object.entries({
             Equity: money(s.equity),
-            "Net incl. marks": money(s.pnl),
-            Realized: money(s.net),
+            "Open P&L": pl(s.pnl - s.net),
+            Realized: pl(s.net),
+            "Fees paid": money(s.fees),
             Exposure: pct(s.gross / s.equity),
-            Closed: s.closed,
+            "Open / closed": Object.keys(s.positions).length + " / " + s.closed,
             "Win rate": s.closed ? pct(s.winRate) : "—",
             "Max drawdown": pct(s.maxDD),
           }).map(([k, v]) => {
@@ -186,6 +411,10 @@
           }),
         );
         const count = (a) => a.reduce((n, x) => n + x.n, 0);
+        const scroll = Array.from(
+          document.querySelectorAll("#panels article"),
+          (a) => a.scrollTop,
+        );
         $("panels").replaceChildren(
           pair(
             panel(
@@ -195,7 +424,11 @@
                 money(x.liq),
                 x.signal ? pct(x.signal.short) : "…",
                 x.signal ? pct(x.signal.long) : "…",
-                x.signal?.buy ? "Signal" : "Watch",
+                x.pausedUntil > s.now
+                  ? "Paused"
+                  : x.signal?.buy
+                    ? "Signal"
+                    : "Watch",
               ]),
             ),
             panel(
@@ -224,7 +457,9 @@
                 x.mint,
                 x.kind,
                 x.body.reason || "momentum",
-                money(x.body.net ?? x.body.amount),
+                x.kind === "sell"
+                  ? pl(x.body.net)
+                  : money(x.body.amount + x.body.fee),
               ]),
             ),
           ),
@@ -260,6 +495,9 @@
             ),
           ),
         );
+        document
+          .querySelectorAll("#panels article")
+          .forEach((a, i) => (a.scrollTop = scroll[i] || 0));
       } catch {
         $("statusLine").textContent = "OFFLINE · VALUES STALE";
       }
@@ -270,7 +508,10 @@
         refresh();
       }
     };
-    refresh();
-    setInterval(refresh, 4000);
+    async function stream() {
+      await refresh();
+      setTimeout(stream, 2000);
+    }
+    stream();
   </script>
 </html>
