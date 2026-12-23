@@ -16,7 +16,7 @@ Status: scaffold; paper only. No wallet signing or live orders.
 Names transcribed from user screenshots; verify canonical repositories, licenses, versions and security before installing. No dependencies installed yet. API/RPC fees may apply.
 
 ## Safety contract
-Simulated starting balance $1000; maximum 2% equity per token and 10% gross exposure. Fail closed on missing/stale risk evidence, suspicious mint/freeze authorities, sellability, concentration or liquidity. Include fees, slippage and failed fills. No secrets in this public repository. No live execution. Seven days minimum paper observation plus out-of-sample validation, not a guarantee of profitability.
+Simulated starting balance $1000; maximum 2% equity per token and 10% gross exposure. Fail closed on missing/stale risk evidence, suspicious mint/freeze authorities, sellability, concentration or liquidity. Include fees, slippage and failed fills. No secrets in this public repository. No live execution. 48 hours minimum initial paper observation after functional deployment, followed by review and out-of-sample validation. Time alone never authorizes live execution; insufficient evidence extends testing. No guarantee of profitability.
 
 ## Next steps
 Implement provider adapters with provenance and timestamps, deduplicate events, add replay fixtures, simulated ledger, dashboard, kill switch and regression tests. Verify net returns and drawdown; never infer profitability from screenshots.
