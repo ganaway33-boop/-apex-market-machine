@@ -35,6 +35,13 @@ const {
   quoteBudget,
 } = require("./scanner.cjs");
 const metrics = telemetry(book);
+const policy = require("./momentum.cjs"),
+  performanceStats = policy.monitor(book);
+function filter(m, reason, detail = {}) {
+  const now = Date.now();
+  book.event(now, "filter", m, { reason, ...detail });
+  book.reject(m, reason, now);
+}
 const history = new Map(),
   checked = new Map(),
   seen = new Map(),
@@ -81,17 +88,16 @@ function background(name, load) {
     .finally(() => running.delete(name));
 }
 function refreshListings(retry = false) {
-  const names = [
-    "Profiles",
-    "Updates",
-    "Boosts",
-    "Communities",
-    "Raydium",
-  ];
+  const names = ["Profiles", "Updates", "Boosts", "Communities", "Raydium"];
   // Stagger trending pages to avoid competing for a shared public quota.
   if (round % 6 === 0) names.push("Trending " + (1 + ((round / 6) % 4)));
   for (const name of names) {
-    if (retry && !name.startsWith("Trending ") && f.health[name]?.status === "OK") continue;
+    if (
+      retry &&
+      !name.startsWith("Trending ") &&
+      f.health[name]?.status === "OK"
+    )
+      continue;
     background(name, async () => {
       const ms = await f.listings(name);
       if (stopped()) return;
@@ -126,6 +132,7 @@ function state() {
     pnl: total.equity - 1000,
     winRate: s.closed ? s.wins / s.closed : null,
     health: f.health,
+    strategy: performanceStats(s, Date.now()),
     speed: {
       ...metrics.stats(Date.now()),
       pass: PASS,
@@ -178,6 +185,7 @@ async function manage([m, p], audit) {
       }
     }
     if (stopped()) return;
+    if (unsafeExit) book.flagUnsafe(m);
     budget.exit();
     track(m);
     const q = await f.sell(m, p.units);
@@ -206,6 +214,8 @@ async function consider(x, signal) {
       return;
     if (Object.values(s.positions).some((p) => !fresh(p.updated, Date.now())))
       return book.reject(m, "Stale position mark", Date.now());
+    if (Object.values(s.positions).some((p) => p.unsafe))
+      return book.reject(m, "Pending safety exit", Date.now());
     permit = budget.reserve(Object.keys(s.positions).length);
     if (!permit)
       return book.reject(m, "Quote capacity reserved for exits", Date.now());
@@ -222,8 +232,10 @@ async function consider(x, signal) {
     // The synchronous ledger re-reads exposure and all gates inside the
     // transaction, including when two valid quote pairs arrive together.
     if (stopPauses(db, Date.now()).has(m))
-      return book.reject(m, "Five-minute stop cooldown", Date.now());
-    book.open(order);
+      return book.reject(m, "Loss or safety cooldown", Date.now());
+    const { reason, hurdle } = policy.costCheck(order, Date.now());
+    if (reason) return filter(m, reason, { hurdle, signal: x.signal });
+    book.open({ ...order, hurdle, strategy: policy.version });
   } catch (e) {
     failure(m, e);
     if (!stopped())
@@ -286,8 +298,12 @@ async function scan() {
   const paused = stopPauses(db, at);
   for (const x of watch) {
     x.pausedUntil = paused.get(x.m);
-    if (x.pausedUntil && x.signal?.buy)
-      book.reject(x.m, "Five-minute stop cooldown", at);
+    if (x.signal?.buy && !positions[x.m]) {
+      x.filter = x.pausedUntil
+        ? "Loss or safety cooldown"
+        : policy.setup(history.get(x.m), x.signal, at);
+      if (x.filter) filter(x.m, x.filter, { signal: x.signal });
+    }
   }
   const picks = candidates(watch, positions, checked, at);
   if (picks.length) {

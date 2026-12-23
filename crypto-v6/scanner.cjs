@@ -1,5 +1,6 @@
 "use strict";
 const { fresh, address } = require("./engine.cjs");
+const { pauses } = require("./momentum.cjs");
 const { trendAgent } = require("./agents.cjs");
 const PASS = 5000,
   BATCH = 30,
@@ -119,17 +120,13 @@ function addSample(history, m, x, now) {
 
 // Consult persisted fills so restarting never clears a cooling period.
 function stopPauses(db, now) {
-  return new Map(
+  return pauses(
     db
       .prepare(
-        `
-    SELECT mint, max(ts) AS stopped FROM events
-    WHERE kind='sell' AND ts > ? AND json_extract(body,'$.reason')='stop'
-    GROUP BY mint
-  `,
+        `SELECT mint,ts,json_extract(body,'$.reason') reason,json_extract(body,'$.net') net FROM events WHERE kind='sell' AND ts>? ORDER BY id`,
       )
-      .all(now - 300000)
-      .map((r) => [r.mint, r.stopped + 300000]),
+      .all(now - 3600000),
+    now,
   );
 }
 
@@ -138,6 +135,7 @@ function candidates(watch, positions, checked, now) {
     .filter(
       (x) =>
         x.signal?.buy &&
+        !x.filter &&
         !(x.pausedUntil > now) &&
         !positions[x.m] &&
         fresh(x.ts, now) &&

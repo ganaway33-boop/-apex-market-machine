@@ -221,6 +221,12 @@
     </article>
     <article id="speed"></article>
   </section>
+  <article id="liveStrategy" aria-label="Momentum 2 paper test">
+    <h2>Momentum 2 · new trades after costs</h2>
+    <strong id="newNet">—</strong>
+    <p id="newCounts"></p>
+    <small id="newFilters"></small>
+  </article>
   <p id="summary"></p>
   <section id="metrics"></section>
   <main id="panels"></main>
@@ -268,20 +274,36 @@
       const elapsed = Math.min(s.now, s.end) - since,
         mins = elapsed / 60000;
       const entries = s.closed + Object.keys(s.positions).length - b.entries;
-      const net = s.pnl - b.pnl;
+
       const stale = Object.values(s.positions).some(
         (p) => s.now - p.updated > 30000,
       );
+      const test = s.strategy;
+      $("newNet").textContent = pl(test.pnl);
+      $("newNet").className = tone(test.pnl);
+      $("newCounts").textContent =
+        test.open +
+        " open · " +
+        test.closed +
+        " closed · " +
+        pl(test.realized) +
+        " realized · " +
+        test.carried +
+        " earlier positions excluded";
+      $("newFilters").textContent =
+        "Entry filters in the last minute · " +
+        (test.reasons.map((r) => r.reason + " × " + r.n).join(" · ") ||
+          "No filtered signals");
       $("headline").textContent = pl(s.pnl);
       $("headline").className = tone(s.pnl);
       $("subtitle").textContent =
         (stale ? "Stale marks · " : "") +
-        pl(net) +
-        " since " +
-        time(since) +
+        pl(test.delta) +
+        " account change since " +
+        time(test.since) +
         " · " +
-        money(s.fees - b.fees) +
-        " in fees since upgrade";
+        money(test.fees) +
+        " fees paid in that time";
       $("subtitle").className = stale ? "loss" : "";
       $("caption").textContent =
         "Last " +
@@ -353,7 +375,7 @@
         t,
         el(
           "small",
-          "Prior minute ends at upgrade. Averages cover each period. " +
+          "Prior minute ends at scanner expansion. Averages cover each period. " +
             quotes +
             "/30 quote requests used in the last minute.",
         ),
@@ -364,7 +386,7 @@
         (s.closed - b.closed) +
         " exits · " +
         pl(s.net - b.net) +
-        " realized since upgrade · " +
+        " realized since scanner expansion · " +
         c.checks +
         " momentum checks in the current window";
     }
@@ -426,9 +448,11 @@
                 x.signal ? pct(x.signal.long) : "…",
                 x.pausedUntil > s.now
                   ? "Paused"
-                  : x.signal?.buy
-                    ? "Signal"
-                    : "Watch",
+                  : x.filter
+                    ? "Filtered"
+                    : x.signal?.buy
+                      ? "Signal"
+                      : "Watch",
               ]),
             ),
             panel(
@@ -447,7 +471,7 @@
                 m,
                 money(p.cost),
                 money(p.mark),
-                age(p.updated),
+                p.unsafe ? "Safety exit pending" : age(p.updated),
               ]),
             ),
             panel(

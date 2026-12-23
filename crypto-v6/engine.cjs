@@ -1,4 +1,5 @@
 "use strict";
+const { exitReason } = require("./momentum.cjs");
 const { evaluate, limits } = require("./risk.cjs");
 const { DatabaseSync } = require("node:sqlite");
 const HORIZON = 48 * 3600000;
@@ -189,7 +190,9 @@ function ledger(file, start = Date.now()) {
         x.signal.buy !== true ||
         !fresh(x.quoteTime, now) ||
         !fresh(x.priceTime, now) ||
-        Object.values(s.positions).some((p) => !fresh(p.updated, now))
+        Object.values(s.positions).some(
+          (p) => p.unsafe || !fresh(p.updated, now),
+        )
       )
         return reject(m, "Unready or stale", now);
       const cost = amount + fee;
@@ -223,6 +226,7 @@ function ledger(file, start = Date.now()) {
       s.positions[m] = {
         cost,
         units,
+        strategy: x.strategy,
         opened: now,
         mark: liquidation,
         updated: now,
@@ -231,6 +235,14 @@ function ledger(file, start = Date.now()) {
       mark(s);
       event(now, "buy", m, x);
       return "buy";
+    });
+  }
+  function flagUnsafe(m) {
+    change((s) => {
+      if (s.positions[m] && !s.halt) {
+        s.positions[m].unsafe = true;
+        event(Date.now(), "pending-safety", m, {});
+      }
     });
   }
   function update(m, q, now = Date.now()) {
@@ -249,24 +261,17 @@ function ledger(file, start = Date.now()) {
         return;
       }
       p.mark = q.proceeds - q.fee;
-      p.updated = now;
+      p.updated = q.ts;
       p.high = Math.max(p.high, p.mark);
       mark(s);
       const { equity, gross } = totals(s);
       const reason =
         p.mark > equity * 0.02 || gross > equity * 0.1
           ? "exposure"
-          : q.unsafe
+          : q.unsafe || p.unsafe
             ? "safety"
-            : p.mark <= p.cost * 0.9
-              ? "stop"
-              : p.mark >= p.cost * 1.2
-                ? "target"
-                : p.high >= p.cost * 1.08 && p.mark <= p.high * 0.96
-                  ? "trail"
-                  : now - p.opened >= 300000 || s.end - now < 60000
-                    ? "time"
-                    : null;
+            : exitReason(p, now) ||
+              (now - p.opened >= 300000 || s.end - now < 60000 ? "time" : null);
       event(now, "mark", m, q);
       if (!reason) return;
       const net = p.mark - p.cost;
@@ -276,7 +281,7 @@ function ledger(file, start = Date.now()) {
       s.closed++;
       s.wins += Number(net > 0);
       delete s.positions[m];
-      event(now, "sell", m, { ...q, net, reason });
+      event(now, "sell", m, { ...q, net, reason, strategy: p.strategy });
       return reason;
     });
   }
@@ -294,6 +299,17 @@ function ledger(file, start = Date.now()) {
       event(Date.now(), "halt", "", {});
     });
   }
-  return { db, get, totals, event, reject, open, update, heartbeat, halt };
+  return {
+    db,
+    get,
+    totals,
+    event,
+    reject,
+    open,
+    update,
+    flagUnsafe,
+    heartbeat,
+    halt,
+  };
 }
 module.exports = { ledger, momentum, security, fresh, address, valid, HORIZON };
