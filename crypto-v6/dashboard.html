@@ -221,8 +221,8 @@
     </article>
     <article id="speed"></article>
   </section>
-  <article id="liveStrategy" aria-label="Momentum 2 paper test">
-    <h2>Momentum 2 · new trades after costs</h2>
+  <article id="liveStrategy" aria-label="Momentum 3 paper test">
+    <h2>Momentum 3 · new trades after costs &nbsp; <b id="timer"></b></h2>
     <strong id="newNet">—</strong>
     <p id="newCounts"></p>
     <small id="newFilters"></small>
@@ -279,6 +279,13 @@
         (p) => s.now - p.updated > 30000,
       );
       const test = s.strategy;
+      const remaining = Math.max(0, Math.ceil((test.testEnd - s.now) / 1000));
+      $("timer").textContent = remaining
+        ? Math.floor(remaining / 60) +
+          "m " +
+          (remaining % 60) +
+          "s left in test"
+        : "Continuing after test · totals since " + time(test.since);
       $("newNet").textContent = pl(test.pnl);
       $("newNet").className = tone(test.pnl);
       $("newCounts").textContent =
@@ -286,6 +293,10 @@
         " open · " +
         test.closed +
         " closed · " +
+        test.wins +
+        " wins · " +
+        test.losses +
+        " losses · " +
         pl(test.realized) +
         " realized · " +
         test.carried +

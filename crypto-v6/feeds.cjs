@@ -145,7 +145,7 @@ async function verify(m) {
     liquiditySafe: report.totalMarketLiquidity >= 25000,
   };
 }
-async function quote(input, output, amount) {
+async function quote(input, output, amount, direct = false) {
   const ts = Date.now();
   const q = await read(
     "Jupiter",
@@ -155,7 +155,8 @@ async function quote(input, output, amount) {
       output +
       "&amount=" +
       amount +
-      "&slippageBps=50",
+      "&slippageBps=50" +
+      (direct ? "&onlyDirectRoutes=true" : ""),
   );
   if (
     q.inputMint !== input ||
@@ -163,6 +164,7 @@ async function quote(input, output, amount) {
     q.slippageBps !== 50 ||
     q.inAmount !== amount ||
     !q.routePlan?.length ||
+    (direct && q.routePlan.length !== 1) ||
     q.priceImpactPct == null ||
     !valid(+q.otherAmountThreshold) ||
     +q.otherAmountThreshold > +q.outAmount ||
@@ -176,6 +178,7 @@ async function quote(input, output, amount) {
     min: q.otherAmountThreshold,
     slot: q.contextSlot,
     impact: +q.priceImpactPct,
+    hops: q.routePlan.length,
   };
 }
 let tip = 0;
@@ -188,16 +191,16 @@ async function tips() {
     tip = v.landed_tips_50th_percentile;
 }
 const fee = (n) => 0.02 + n * 0.0025 + tip * 200;
-async function sell(m, units, permit) {
+async function sell(m, units, permit, direct = false) {
   permit?.take();
-  const q = await quote(m, usd, units),
+  const q = await quote(m, usd, units, direct),
     proceeds = +q.min / 1e6;
   return { ...q, units, proceeds, fee: fee(proceeds) };
 }
-async function entry(m, price, signal, risk, permit) {
+async function entry(m, price, signal, risk, permit, direct = false) {
   permit?.take();
-  const q = await quote(usd, m, "17000000"),
-    back = await sell(m, q.min, permit);
+  const q = await quote(usd, m, "17000000", direct),
+    back = await sell(m, q.min, permit, direct);
   const liquidation = back.proceeds - back.fee;
   const sellable =
     Math.abs(q.slot - back.slot) < 50 &&
@@ -205,6 +208,7 @@ async function entry(m, price, signal, risk, permit) {
     Math.abs(((+q.min / 10 ** risk.decimals) * price.price) / 17 - 1) < 0.04;
   return {
     mint: m,
+    route: direct ? "direct" : "default",
     amount: 17,
     fee: fee(17),
     units: q.min,

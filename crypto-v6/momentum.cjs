@@ -1,7 +1,38 @@
 "use strict";
 // Experimental controls for the paper simulator. Never use the size of a
 // past move as a forecast of profit. All decision inputs arrive before entry.
-const version = "momentum-2";
+const version = "momentum-3";
+const maxDrag = 0.025;
+
+// This is an extra veto. The 30/60/90-second confirmations are mandatory.
+function impulse(h, at) {
+  const p = h.at(-1),
+    prev = h.at(-2);
+  if (!prev || p.ts > at || at - p.ts > 6000 || p.price < prev.price)
+    return null;
+  const anchor = h.findLast((y) => y.ts <= p.ts - 12000);
+  const low = h.findLast(
+    (y) => y.ts >= at - 6000 && y.ts < p.ts && y.price < p.price,
+  );
+  if (
+    !anchor ||
+    !low ||
+    p.ts - anchor.ts > 20000 ||
+    anchor.pool !== p.pool ||
+    low.pool !== p.pool ||
+    !(anchor.price > 0)
+  )
+    return null;
+  const change = p.price / anchor.price - 1;
+  return Number.isFinite(change) && change > 0 ? change : null;
+}
+function drag(o) {
+  const total = o.amount + o.fee;
+  return 1 - o.liquidation / total;
+}
+function affordable(o) {
+  return Number.isFinite(drag(o)) && drag(o) >= 0 && drag(o) <= maxDrag + 1e-12;
+}
 const minute = 60000;
 function setup(history, signal, at) {
   if (!signal?.buy) return "No momentum";
@@ -101,6 +132,7 @@ function monitor(book, now = Date.now()) {
       fees: s.fees,
       net: s.net,
       carried: Object.keys(s.positions).length,
+      startingState: s,
     });
   }
   const row = get(label),
@@ -108,7 +140,7 @@ function monitor(book, now = Date.now()) {
   return (s, at) => {
     const closed = db
       .prepare(
-        "SELECT count(*) n,coalesce(sum(json_extract(body,'$.net')),0) net FROM events WHERE kind='sell' AND ts>=? AND json_extract(body,'$.strategy')=?",
+        "SELECT count(*) n,coalesce(sum(json_extract(body,'$.net')>0),0) wins,coalesce(sum(json_extract(body,'$.net')<0),0) losses,coalesce(sum(json_extract(body,'$.net')),0) net FROM events WHERE kind='sell' AND ts>=? AND json_extract(body,'$.strategy')=?",
       )
       .get(row.ts, version);
     const open = Object.values(s.positions).filter(
@@ -127,6 +159,10 @@ function monitor(book, now = Date.now()) {
       fees: s.fees - base.fees,
       carried: base.carried,
       closed: closed.n,
+      wins: closed.wins,
+      losses: closed.losses,
+      testEnd: row.ts + 900000,
+      maxDrag,
       open: open.length,
       realized: closed.net,
       pnl: closed.net + open.reduce((n, p) => n + p.mark - p.cost, 0),
@@ -134,4 +170,14 @@ function monitor(book, now = Date.now()) {
     };
   };
 }
-module.exports = { version, setup, costCheck, exitReason, pauses, monitor };
+module.exports = {
+  impulse,
+  drag,
+  affordable,
+  version,
+  setup,
+  costCheck,
+  exitReason,
+  pauses,
+  monitor,
+};

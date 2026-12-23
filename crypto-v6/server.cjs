@@ -27,6 +27,7 @@ const {
   MAX,
   LANES,
   telemetry,
+  fastList,
   selectMints,
   lookup,
   addSample,
@@ -55,6 +56,7 @@ let watch = [],
   checking = false,
   missed = 0;
 const managing = new Set();
+const retryPrice = new Map();
 const past = all(
   "SELECT ts,kind,body FROM events WHERE ts>? AND kind IN ('route','mark','buy','failed')",
   Date.now() - 60000,
@@ -199,7 +201,13 @@ async function consider(x, signal) {
   let permit;
   try {
     checked.set(m, Date.now());
-    if (signal) book.event(Date.now(), "candidate", m, { signal: x.signal });
+    retryPrice.delete(m);
+    if (signal)
+      book.event(Date.now(), "candidate", m, {
+        signal: x.signal,
+        fast: x.fast,
+        impulse: x.impulse,
+      });
     const r = await inspect(m);
     if (stopped()) return;
     const blocked = unsafe(r);
@@ -219,13 +227,50 @@ async function consider(x, signal) {
     permit = budget.reserve(Object.keys(s.positions).length);
     if (!permit)
       return book.reject(m, "Quote capacity reserved for exits", Date.now());
-    const order = await f.entry(m, x, x.signal, r, {
-      take() {
-        if (stopped()) throw Error("Stopped");
-        permit.take();
-        track(m);
-      },
-    });
+    const request = (direct) =>
+      f.entry(
+        m,
+        x,
+        x.signal,
+        r,
+        {
+          take() {
+            if (stopped()) throw Error("Stopped");
+            permit.take();
+            track(m);
+          },
+        },
+        direct,
+      );
+    let order = await request(false);
+    if (stopped()) return;
+    if (
+      !policy.affordable(order) &&
+      executionAgent(order, Date.now()) &&
+      (order.q.hops > 1 || order.back.hops > 1) &&
+      Date.now() - x.ts < 4000
+    ) {
+      // A second complete route needs a fresh reservation. Exits always win.
+      permit.release();
+      permit = budget.reserve(Object.keys(book.get().positions).length);
+      if (permit) {
+        try {
+          const alt = await request(true);
+          if (
+            executionAgent(alt, Date.now()) &&
+            policy.affordable(alt) &&
+            alt.liquidation > order.liquidation
+          ) {
+            order = { ...alt, originalDrag: policy.drag(order) };
+          }
+        } catch (e) {
+          if (!stopped())
+            book.event(Date.now(), "direct-unavailable", m, {
+              reason: e.message.slice(0, 80),
+            });
+        }
+      }
+    }
     if (stopped()) return;
     if (!executionAgent(order, Date.now()))
       return book.reject(m, "Exit cost or stale quote", Date.now());
@@ -234,8 +279,20 @@ async function consider(x, signal) {
     if (stopPauses(db, Date.now()).has(m))
       return book.reject(m, "Loss or safety cooldown", Date.now());
     const { reason, hurdle } = policy.costCheck(order, Date.now());
+    if (reason === "Momentum below cost buffer") retryPrice.set(m, x.price);
     if (reason) return filter(m, reason, { hurdle, signal: x.signal });
-    book.open({ ...order, hurdle, strategy: policy.version });
+    if (!policy.affordable(order))
+      return filter(m, "Round trip above 2.5%", {
+        hurdle,
+        drag: policy.drag(order),
+      });
+    book.open({
+      ...order,
+      hurdle,
+      impulse: x.impulse,
+      fast: x.fast,
+      strategy: policy.version,
+    });
   } catch (e) {
     failure(m, e);
     if (!stopped())
@@ -244,7 +301,7 @@ async function consider(x, signal) {
     permit?.release();
   }
 }
-async function scan() {
+async function scan(fast = false) {
   const now = Date.now(),
     held = Object.keys(book.get().positions),
     pass = round;
@@ -257,7 +314,9 @@ async function scan() {
     .sort((a, b) => (b[1].at(-1).volume || 0) - (a[1].at(-1).volume || 0))
     .map(([m]) => m);
   const sources = [...lists.values()].flat();
-  const ms = selectMints(held, hot, sources, pump, seen);
+  const ms = fast
+    ? fastList(watch, now)
+    : selectMints(held, hot, sources, pump, seen);
   if (!ms.length || stopped()) return;
   const prices = await lookup(ms, f.prices, failure);
   if (stopped()) return;
@@ -284,31 +343,41 @@ async function scan() {
       history.delete(m);
       seen.delete(m);
       checked.delete(m);
+      retryPrice.delete(m);
     }
-  watch = next.sort(
+  watch = (
+    fast
+      ? [...next, ...watch.filter((x) => !ms.includes(x.m) && fresh(x.ts, at))]
+      : next
+  ).sort(
     (a, b) =>
       Number(!!b.signal?.buy) - Number(!!a.signal?.buy) ||
       (b.volume || 0) - (a.volume || 0),
   );
-  if (watch.length) book.heartbeat(at);
+  if (!fast && next.length) book.heartbeat(at);
   const positions = {
     ...Object.fromEntries(held.map((m) => [m, true])),
     ...book.get().positions,
   };
   const paused = stopPauses(db, at);
-  for (const x of watch) {
+  for (const x of next) {
+    x.fast = fast;
     x.pausedUntil = paused.get(x.m);
     if (x.signal?.buy && !positions[x.m]) {
       x.filter = x.pausedUntil
         ? "Loss or safety cooldown"
         : policy.setup(history.get(x.m), x.signal, at);
+      x.impulse = policy.impulse(history.get(x.m), at);
+      if (!x.filter && !x.impulse) x.filter = "No fresh 12s impulse";
       if (x.filter) filter(x.m, x.filter, { signal: x.signal });
+      else if (x.price > retryPrice.get(x.m) && at - checked.get(x.m) >= 2200)
+        checked.delete(x.m);
     }
   }
-  const picks = candidates(watch, positions, checked, at);
+  const picks = candidates(next, positions, checked, at);
   if (picks.length) {
     await Promise.allSettled(picks.map((x) => consider(x, true)));
-  } else if (pass % 4 === 0) {
+  } else if (!fast && pass % 4 === 0) {
     const standby = watch.find(
       (x) =>
         !positions[x.m] &&
@@ -339,8 +408,19 @@ function restore() {
     }
   }
 }
+let half = false;
 function tick() {
   if (stopped()) return finish();
+  half = !half;
+  if (!half) {
+    if (!checking) {
+      checking = true;
+      scan(true)
+        .catch((e) => failure("", e))
+        .finally(() => (checking = false));
+    }
+    return;
+  }
   const ts = Date.now();
   metrics.record(ts);
   if (round % 12 === 0) refreshListings();
@@ -407,6 +487,6 @@ http
     }
     restore();
     unplug = f.pump(discover);
-    interval = setInterval(tick, PASS);
+    interval = setInterval(tick, PASS / 2);
     tick();
   });

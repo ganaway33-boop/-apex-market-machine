@@ -71,6 +71,22 @@ function telemetry(book, now = Date.now()) {
   return { record, stats };
 }
 
+// A single extra DEX batch between full scans. Never displace full coverage.
+function fastList(watch, now) {
+  return watch
+    .filter(
+      (x) =>
+        fresh(x.ts, now) && x.volume >= 1000 && x.buys >= 5 && x.liq >= 25000,
+    )
+    .sort(
+      (a, b) =>
+        Number(!!b.signal?.buy) - Number(!!a.signal?.buy) ||
+        b.buys / (b.sells + b.buys) - a.buys / (a.sells + a.buys) ||
+        b.volume - a.volume,
+    )
+    .slice(0, BATCH)
+    .map((x) => x.m);
+}
 function selectMints(held, hot, sources, pump, seen) {
   const age = (a, b) => (seen.get(a) || 0) - (seen.get(b) || 0);
   const universe = [...new Set([...sources, ...pump])]
@@ -143,6 +159,7 @@ function candidates(watch, positions, checked, now) {
     )
     .sort(
       (a, b) =>
+        (b.impulse || 0) - (a.impulse || 0) ||
         (checked.get(a.m) || 0) - (checked.get(b.m) || 0) ||
         b.signal.short - a.signal.short,
     )
@@ -197,6 +214,7 @@ module.exports = {
   MAX,
   LANES,
   telemetry,
+  fastList,
   selectMints,
   lookup,
   addSample,

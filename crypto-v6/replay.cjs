@@ -2,7 +2,7 @@
 // Read-only matched-order review. No order synthesis and no extrapolation
 // beyond observed marks. This is a diagnostic, not an out-of-sample test.
 const { DatabaseSync } = require("node:sqlite");
-const { version, setup, costCheck, exitReason } = require("./momentum.cjs");
+const { setup, costCheck, exitReason } = require("./momentum.cjs");
 function replay(file) {
   const db = new DatabaseSync(file, { readOnly: true });
   try {
@@ -15,7 +15,7 @@ function replay(file) {
     const cutoff =
       db
         .prepare("SELECT id FROM events WHERE kind=? ORDER BY id LIMIT 1")
-        .get(version + "-start")?.id ?? Number.MAX_SAFE_INTEGER;
+        .get("momentum-2-start")?.id ?? Number.MAX_SAFE_INTEGER;
     const events = db
       .prepare(
         "SELECT * FROM events WHERE kind IN ('buy','mark','sell') AND id<? ORDER BY id",

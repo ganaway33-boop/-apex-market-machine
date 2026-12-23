@@ -119,3 +119,111 @@ test("separate new performance from carried inventory and count fees once", () =
   assert.ok(Math.abs(z.pnl + 2.11) < 1e-7);
   assert.ok(Math.abs(z.fees - 0.16) < 1e-7);
 });
+
+test("fresh impulse rejects flat, reversing, delayed and cross-pool observations", () => {
+  const { impulse } = require("./momentum.cjs");
+  const rows = [1, 1.02, 1.03].map((price, i) => ({
+    ts: t + [-13000, -2700, 0][i],
+    price,
+    pool: mint,
+  }));
+  assert.ok(impulse(rows, t) > 0);
+  assert.equal(impulse(rows, t + 6100), null);
+  assert.equal(
+    impulse(
+      rows.map((x) => ({ ...x, price: 1 })),
+      t,
+    ),
+    null,
+  );
+  assert.equal(
+    impulse([rows[0], rows[1], { ...rows[2], price: 1.01 }], t),
+    null,
+  );
+  assert.equal(
+    impulse([{ ...rows[0], pool: "elsewhere" }, ...rows.slice(1)], t),
+    null,
+  );
+});
+test("cost limit includes both sides and does not loosen the momentum buffer", () => {
+  const { affordable } = require("./momentum.cjs");
+  assert.ok(!affordable(order));
+  const cheaper = { ...order, liquidation: 16.7 };
+  assert.ok(affordable(cheaper));
+  assert.equal(costCheck(cheaper, t).reason, null);
+  assert.ok(
+    costCheck({ ...cheaper, signal: { short: 0.002, long: 0.01 } }, t).reason,
+  );
+  assert.ok(!affordable({ ...cheaper, liquidation: 18 }));
+});
+test("priority checks remain a single batch of liquid, fresh mints", () => {
+  const { fastList } = require("./scanner.cjs");
+  const rows = Array.from({ length: 36 }, (_, m) => ({
+    m,
+    ts: t,
+    volume: 2000,
+    buys: 12,
+    sells: 7,
+    liq: 30000,
+  }));
+  rows[0].liq = 1;
+  rows[1].ts = t - 30001;
+  rows[2].volume = 1;
+  rows[35].signal = { buy: true };
+  const picks = fastList(rows, t);
+  assert.equal(picks.length, 30);
+  assert.equal(picks[0], 35);
+  assert.ok(!picks.some((m) => m < 3));
+});
+test("direct quote requires a single route, unchanged slippage and both permits", async () => {
+  const f = require("./feeds.cjs"),
+    original = global.fetch;
+  let requests = 0,
+    spent = 0,
+    hops = 1;
+  try {
+    global.fetch = async (url) => {
+      const p = new URL(url).searchParams;
+      assert.equal(p.get("onlyDirectRoutes"), "true");
+      assert.equal(p.get("slippageBps"), "50");
+      requests++;
+      const buying = p.get("inputMint") === f.usd;
+      return Response.json(
+        {
+          inputMint: p.get("inputMint"),
+          outputMint: p.get("outputMint"),
+          inAmount: p.get("amount"),
+          outAmount: buying ? "1000000" : "16900000",
+          otherAmountThreshold: buying ? "995000" : "16815500",
+          slippageBps: 50,
+          routePlan: Array(hops).fill({}),
+          priceImpactPct: "0.001",
+          contextSlot: 100,
+        },
+        { headers: { Date: new Date().toUTCString() } },
+      );
+    };
+    const run = () =>
+      f.entry(
+        mint,
+        { ts: Date.now(), price: 17 },
+        order.signal,
+        { slot: 100, decimals: 6 },
+        {
+          take() {
+            spent++;
+          },
+        },
+        true,
+      );
+    const x = await run();
+    assert.equal(spent, 2);
+    assert.equal(requests, 2);
+    assert.equal(x.risk.sellable, true);
+    assert.equal(x.route, "direct");
+    hops = 2;
+    await assert.rejects(run(), /Unsafe route/);
+  } finally {
+    global.fetch = original;
+  }
+});
